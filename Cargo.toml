@@ -6,9 +6,21 @@ rust-version = "1.88"
 description = "The argument page: a program's argv as length-prefixed bytes in one read-only 4 KiB page, with the builder that writes it and the parser that reads it"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/partsfoundry/program_argument_contract"
+documentation = "https://docs.rs/program_argument_contract"
 readme = "README.md"
 keywords = ["no-std", "argv", "shared-page"]
 categories = ["no-std", "embedded"]
+# What the package carries: the crate, its falsification patches and the licenses. The repository's
+# workflows, hooks, process documents and lint settings stay out.
+include = [
+    "/src/**",
+    "/falsifications/**",
+    "/Cargo.toml",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+]
 publish = false     # stays false until the release that publishes this crate
 
 # The argument page: one definition of the read-only page that carries a program's argv as plain

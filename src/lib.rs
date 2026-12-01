@@ -18,8 +18,32 @@
 //!   12      4     total, little-endian u32: how many bytes of records follow
 //!   16      ...   count records, each a little-endian u32 length and then that many bytes
 //! ```
-//! Any byte may appear in a record, nothing past the records is read, and a line longer than
-//! [`MAXIMUM_RECORDS_BYTES`] is refused ([`PushRefused::TooLong`]).
+//! Any byte may appear in a record, nothing past the records is read, and an argument whose record
+//! does not fit what is left of [`MAXIMUM_RECORDS_BYTES`] is refused ([`BuildPageError::TooLong`]).
+//!
+//! A page may hold no arguments at all: [`PageBuilder::finish`] with no [`PageBuilder::push`]
+//! writes a valid page of zero arguments, so a reader must expect an empty argv, with no `argv[0]`.
+
+//! # Examples
+//!
+//! A spawner writes the page, and the program's runtime reads it back:
+//!
+//! ```
+//! use program_argument_contract::{ArgumentPage, PAGE_BYTES, PageBuilder};
+//!
+//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
+//! let mut page = [0u8; PAGE_BYTES];
+//! let mut builder = PageBuilder::new(&mut page)?;
+//! for argument in [&b"rg"[..], b"ab\xffcd", b"src"] {
+//!     builder.push(argument)?;
+//! }
+//! assert_eq!(builder.finish(), 3);
+//!
+//! let arguments: Vec<&[u8]> = ArgumentPage::parse(&page).iter().collect();
+//! assert_eq!(arguments, [&b"rg"[..], b"ab\xffcd", b"src"]);
+//! # Ok(())
+//! # }
+//! ```
 
 //! # A page that does not parse reads as no arguments
 //!
@@ -70,6 +94,17 @@ pub const MAXIMUM_RECORDS_BYTES: usize = PAGE_BYTES - HEADER_BYTES;
 /// prefix and then the bytes. A line fits the page when the sum of these over its arguments is at
 /// most [`MAXIMUM_RECORDS_BYTES`], so a caller that checks a line before it has a page counts with
 /// this function and not with a copy of the prefix width.
+///
+/// # Examples
+///
+/// ```
+/// use program_argument_contract::{MAXIMUM_RECORDS_BYTES, record_bytes};
+///
+/// let line = [&b"rg"[..], b"pattern", b"src"];
+/// let needed: usize = line.iter().map(|argument| record_bytes(argument.len())).sum();
+/// assert_eq!(needed, 6 + 11 + 7);
+/// assert!(needed <= MAXIMUM_RECORDS_BYTES);
+/// ```
 #[must_use]
 pub const fn record_bytes(argument_bytes: usize) -> usize {
     LENGTH_PREFIX_BYTES + argument_bytes
@@ -99,19 +134,57 @@ pub const VERSION: u32 = 2;
 /// version, never a new number. A program declares the pair of this id and [`VERSION`].
 pub const INTERFACE_ID: u64 = 18;
 
-/// Why [`PageBuilder::push`] refused an argument.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PushRefused {
+/// Why [`PageBuilder`] refused to write a page.
+///
+/// The name `BuildPageError` and the names of its fields are provisional.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BuildPageError {
     /// The argument does not fit in what is left of the page. The line is too long to run, and
     /// nothing is truncated to make it fit.
-    TooLong,
+    #[non_exhaustive]
+    TooLong {
+        /// The bytes the argument's record needs: its [`record_bytes`].
+        record_bytes: usize,
+        /// The bytes of records the page had left: [`PageBuilder::remaining_bytes`].
+        remaining_bytes: usize,
+    },
 }
+
+impl core::fmt::Display for BuildPageError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooLong {
+                record_bytes,
+                remaining_bytes,
+            } => write!(
+                formatter,
+                "an argument record of {record_bytes} bytes does not fit the {remaining_bytes} \
+                 bytes left on the argument page"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for BuildPageError {}
 
 /// Why [`PageBuilder::new`] refused a buffer: its length is not exactly [`PAGE_BYTES`]. A shorter
 /// buffer cannot hold a page, and a longer one is refused too, so a caller that hands over the
 /// wrong region learns of it at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct WrongPageLength;
+
+impl core::fmt::Display for WrongPageLength {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            formatter,
+            "an argument page buffer must be exactly {PAGE_BYTES} bytes long"
+        )
+    }
+}
+
+impl core::error::Error for WrongPageLength {}
 
 /// Assembles one argument page, in place.
 ///
@@ -127,14 +200,17 @@ pub struct WrongPageLength;
 /// ```
 /// use program_argument_contract::{ArgumentPage, PAGE_BYTES, PageBuilder};
 ///
+/// # fn main() -> Result<(), Box<dyn core::error::Error>> {
 /// let mut page = [0u8; PAGE_BYTES];
-/// let mut b = PageBuilder::new(&mut page).unwrap();
+/// let mut b = PageBuilder::new(&mut page)?;
 /// for argument in [&b"rg"[..], b"ab\xffcd", b"src"] {
-///     b.push(argument).unwrap();
+///     b.push(argument)?;
 /// }
 /// b.finish();
 /// let arguments: Vec<&[u8]> = ArgumentPage::parse(&page).iter().collect();
 /// assert_eq!(arguments, [&b"rg"[..], b"ab\xffcd", b"src"]);
+/// # Ok(())
+/// # }
 /// ```
 pub struct PageBuilder<'p> {
     page: &'p mut [u8],
@@ -178,15 +254,20 @@ impl<'p> PageBuilder<'p> {
     ///
     /// # Errors
     ///
-    /// [`PushRefused::TooLong`] when the argument's record is longer than [`Self::remaining_bytes`].
-    /// The page and the count are left as they were.
-    pub fn push(&mut self, argument: &[u8]) -> Result<(), PushRefused> {
+    /// [`BuildPageError::TooLong`] when the argument's record is longer than
+    /// [`Self::remaining_bytes`], with both byte counts. The page and the count are left as they
+    /// were.
+    pub fn push(&mut self, argument: &[u8]) -> Result<(), BuildPageError> {
         let need = record_bytes(argument.len());
+        let too_long = BuildPageError::TooLong {
+            record_bytes: need,
+            remaining_bytes: self.remaining_bytes(),
+        };
         if need > self.remaining_bytes() {
-            return Err(PushRefused::TooLong);
+            return Err(too_long);
         }
         // `need` fits the page, so the length fits a `u32`; a failure here is the same refusal.
-        let length = u32::try_from(argument.len()).map_err(|_| PushRefused::TooLong)?;
+        let length = u32::try_from(argument.len()).map_err(|_| too_long)?;
         let at = HEADER_BYTES + self.used;
         self.page[at..at + LENGTH_PREFIX_BYTES].copy_from_slice(&length.to_le_bytes());
         self.page[at + LENGTH_PREFIX_BYTES..at + need].copy_from_slice(argument);
@@ -197,6 +278,20 @@ impl<'p> PageBuilder<'p> {
 
     /// How many bytes of records the page still has room for, so an argument fits when its
     /// [`record_bytes`] are no more than this.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use program_argument_contract::{MAXIMUM_RECORDS_BYTES, PAGE_BYTES, PageBuilder, record_bytes};
+    ///
+    /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
+    /// let mut page = [0u8; PAGE_BYTES];
+    /// let mut builder = PageBuilder::new(&mut page)?;
+    /// builder.push(b"rg")?;
+    /// assert_eq!(builder.remaining_bytes(), MAXIMUM_RECORDS_BYTES - record_bytes(2));
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub const fn remaining_bytes(&self) -> usize {
         MAXIMUM_RECORDS_BYTES - self.used
@@ -220,10 +315,56 @@ impl<'p> PageBuilder<'p> {
 }
 
 /// A parsed argument page: an argv that has already been checked whole.
-#[derive(Clone, Copy, Debug)]
+///
+/// Two pages are equal when they hold the same arguments in the same order, and the default is
+/// [`ArgumentPage::EMPTY`]. Its `Debug` lists the arguments as escaped byte strings.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ArgumentPage<'a> {
     records: &'a [u8],
     count: u32,
+}
+
+impl Default for ArgumentPage<'_> {
+    fn default() -> Self {
+        ArgumentPage::EMPTY
+    }
+}
+
+impl core::fmt::Debug for ArgumentPage<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("ArgumentPage ")?;
+        formatter
+            .debug_list()
+            .entries(self.iter().map(EscapedBytes))
+            .finish()
+    }
+}
+
+/// One argument, printed as a quoted byte string with every byte outside printable ASCII escaped.
+struct EscapedBytes<'a>(&'a [u8]);
+
+impl core::fmt::Debug for EscapedBytes<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(formatter, "\"{}\"", self.0.escape_ascii())
+    }
+}
+
+impl<'a> IntoIterator for ArgumentPage<'a> {
+    type Item = &'a [u8];
+    type IntoIter = Iter<'a>;
+
+    fn into_iter(self) -> Iter<'a> {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &ArgumentPage<'a> {
+    type Item = &'a [u8];
+    type IntoIter = Iter<'a>;
+
+    fn into_iter(self) -> Iter<'a> {
+        self.iter()
+    }
 }
 
 impl<'a> ArgumentPage<'a> {
@@ -237,6 +378,24 @@ impl<'a> ArgumentPage<'a> {
     ///
     /// Anything that is not a whole, consistent page is [`Self::EMPTY`]: see the
     /// crate's documentation for why a partial argv is never returned.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use program_argument_contract::{ArgumentPage, PAGE_BYTES, PageBuilder};
+    ///
+    /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
+    /// let mut page = [0u8; PAGE_BYTES];
+    /// let mut builder = PageBuilder::new(&mut page)?;
+    /// builder.push(b"ls")?;
+    /// builder.finish();
+    /// assert_eq!(ArgumentPage::parse(&page).len(), 1);
+    ///
+    /// // A zeroed frame is no page, and reads as no arguments.
+    /// assert!(ArgumentPage::parse(&[0u8; PAGE_BYTES]).is_empty());
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub fn parse(page: &'a [u8]) -> Self {
         Self::check(page).unwrap_or(ArgumentPage::EMPTY)
@@ -275,6 +434,25 @@ impl<'a> ArgumentPage<'a> {
     /// for `'a`. The loader maps this page read-only and nothing writes it after assembly. The
     /// address must also fit the target's `usize`, since it becomes a pointer through one: on a
     /// target narrower than 64 bits, a larger address names a different page.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use program_argument_contract::{ArgumentPage, PAGE_BYTES, PageBuilder};
+    ///
+    /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
+    /// let mut page = [0u8; PAGE_BYTES];
+    /// let mut builder = PageBuilder::new(&mut page)?;
+    /// builder.push(b"ls")?;
+    /// builder.finish();
+    ///
+    /// // SAFETY: `page` is a live array of `PAGE_BYTES`, readable and unwritten while `arguments`
+    /// // is used.
+    /// let arguments = unsafe { ArgumentPage::from_virtual_address(page.as_ptr() as u64) };
+    /// assert_eq!(arguments.first(), Some(&b"ls"[..]));
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub unsafe fn from_virtual_address(virtual_address: u64) -> Self {
         // SAFETY: the caller's contract, exactly.
@@ -295,13 +473,75 @@ impl<'a> ArgumentPage<'a> {
         self.count == 0
     }
 
-    /// The arguments, in order.
+    /// The arguments, in order. `for argument in page` and `for argument in &page` iterate the
+    /// same way.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use program_argument_contract::{ArgumentPage, PAGE_BYTES, PageBuilder};
+    ///
+    /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
+    /// let mut page = [0u8; PAGE_BYTES];
+    /// let mut builder = PageBuilder::new(&mut page)?;
+    /// for argument in [&b"rg"[..], b"src"] {
+    ///     builder.push(argument)?;
+    /// }
+    /// builder.finish();
+    ///
+    /// let arguments = ArgumentPage::parse(&page);
+    /// let mut lengths = arguments.iter().map(<[u8]>::len);
+    /// assert_eq!(lengths.next(), Some(2));
+    /// assert_eq!(lengths.next(), Some(3));
+    /// assert_eq!(lengths.next(), None);
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub fn iter(&self) -> Iter<'a> {
         Iter {
             rest: self.records,
             left: self.count,
         }
+    }
+
+    /// The first argument, `argv[0]` by convention, or `None` on a page of no arguments.
+    ///
+    /// The name is provisional.
+    #[must_use]
+    pub fn first(&self) -> Option<&'a [u8]> {
+        self.iter().next()
+    }
+
+    /// The argument at `index`, counting from 0, or `None` past the last one.
+    ///
+    /// The layout stores lengths and no offsets, so this walks the records before `index`: its
+    /// cost grows with `index`, and a caller that reads every argument uses [`Self::iter`].
+    ///
+    /// The name is provisional.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use program_argument_contract::{ArgumentPage, PAGE_BYTES, PageBuilder};
+    ///
+    /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
+    /// let mut page = [0u8; PAGE_BYTES];
+    /// let mut builder = PageBuilder::new(&mut page)?;
+    /// for argument in [&b"rg"[..], b"pattern", b"src"] {
+    ///     builder.push(argument)?;
+    /// }
+    /// builder.finish();
+    ///
+    /// let arguments = ArgumentPage::parse(&page);
+    /// assert_eq!(arguments.get(2), Some(&b"src"[..]));
+    /// assert_eq!(arguments.get(3), None);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&'a [u8]> {
+        self.iter().nth(index)
     }
 }
 
@@ -342,6 +582,12 @@ fn split_record(rest: &[u8]) -> Option<(&[u8], &[u8])> {
     let body = rest.get(4..)?;
     (len <= body.len()).then(|| body.split_at(len))
 }
+
+/// The README's example, which `cargo test` runs as a doctest so the README cannot drift from the
+/// source.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExample;
 
 /// Proofs, run by Kani (the file stays one file, so they sit here).
 #[cfg(kani)]
@@ -529,7 +775,13 @@ mod tests {
         let rest = b.remaining_bytes();
         b.push(&vec![b'x'; rest - 4]).unwrap();
         assert_eq!(b.remaining_bytes(), 0);
-        assert_eq!(b.push(b""), Err(PushRefused::TooLong));
+        assert_eq!(
+            b.push(b""),
+            Err(BuildPageError::TooLong {
+                record_bytes: 4,
+                remaining_bytes: 0
+            })
+        );
     }
 
     /// Iterating a borrowed page with `for` gives the same arguments as `iter`, and an iterator that
@@ -565,14 +817,23 @@ mod tests {
         let mut b = PageBuilder::new(&mut page).unwrap();
         let big = vec![b'x'; MAXIMUM_RECORDS_BYTES - 4];
         b.push(&big).unwrap();
-        assert_eq!(b.push(b""), Err(PushRefused::TooLong));
+        assert_eq!(
+            b.push(b""),
+            Err(BuildPageError::TooLong {
+                record_bytes: 4,
+                remaining_bytes: 0
+            })
+        );
         b.finish();
         assert_eq!(read(&page), [big]);
 
         let mut b = PageBuilder::new(&mut page).unwrap();
         assert_eq!(
             b.push(&[b'x'; MAXIMUM_RECORDS_BYTES - 3]),
-            Err(PushRefused::TooLong)
+            Err(BuildPageError::TooLong {
+                record_bytes: MAXIMUM_RECORDS_BYTES + 1,
+                remaining_bytes: MAXIMUM_RECORDS_BYTES
+            })
         );
         b.finish();
         assert!(ArgumentPage::parse(&page).is_empty());
@@ -697,5 +958,134 @@ mod tests {
         it.next();
         assert_eq!(it.size_hint(), (0, Some(0)));
         assert_eq!(it.next(), None);
+    }
+
+    /// **Each refusal prints its own cause**, in lower case with no closing period, and serves as
+    /// a `core::error::Error` with no source.
+    #[test]
+    fn each_refusal_prints_its_cause_and_is_an_error() {
+        let too_long = BuildPageError::TooLong {
+            record_bytes: 9,
+            remaining_bytes: 5,
+        };
+        assert_eq!(
+            too_long.to_string(),
+            "an argument record of 9 bytes does not fit the 5 bytes left on the argument page"
+        );
+        assert_eq!(
+            WrongPageLength.to_string(),
+            "an argument page buffer must be exactly 4096 bytes long"
+        );
+        let errors: [&dyn core::error::Error; 2] = [&too_long, &WrongPageLength];
+        for error in errors {
+            assert!(error.source().is_none());
+        }
+    }
+
+    /// **A refusal names the bytes the record needed and the bytes left**, after earlier pushes
+    /// have used some of the page.
+    #[test]
+    fn a_refusal_counts_the_bytes_needed_and_left() {
+        let mut page = [0; PAGE_BYTES];
+        let mut b = PageBuilder::new(&mut page).unwrap();
+        b.push(&[b'x'; 4000]).unwrap();
+        assert_eq!(
+            b.push(&[b'y'; 100]),
+            Err(BuildPageError::TooLong {
+                record_bytes: 104,
+                remaining_bytes: MAXIMUM_RECORDS_BYTES - 4004
+            })
+        );
+    }
+
+    /// **Two pages are equal when their arguments are**, hash alike then, and the default is the
+    /// empty page.
+    #[test]
+    fn pages_compare_and_hash_by_their_arguments() {
+        use std::hash::BuildHasher;
+        let hasher = std::collections::hash_map::RandomState::new();
+        let one = build(&[b"rg", b"src"]);
+        let two = build(&[b"rg", b"src"]);
+        let other = build(&[b"rg", b"sr"]);
+        let (one, two, other) = (
+            ArgumentPage::parse(&one),
+            ArgumentPage::parse(&two),
+            ArgumentPage::parse(&other),
+        );
+        assert_eq!(one, two);
+        assert_eq!(hasher.hash_one(one), hasher.hash_one(two));
+        assert_ne!(one, other);
+        assert_eq!(ArgumentPage::default(), ArgumentPage::EMPTY);
+        assert!(ArgumentPage::default().is_empty());
+        assert_eq!(
+            hasher.hash_one(BuildPageError::TooLong {
+                record_bytes: 1,
+                remaining_bytes: 0
+            }),
+            hasher.hash_one(BuildPageError::TooLong {
+                record_bytes: 1,
+                remaining_bytes: 0
+            })
+        );
+        assert_eq!(
+            hasher.hash_one(WrongPageLength),
+            hasher.hash_one(WrongPageLength)
+        );
+    }
+
+    /// **A page prints its arguments, not its bytes**: each one a quoted byte string, with a byte
+    /// outside printable ASCII escaped.
+    #[test]
+    fn a_page_debug_lists_its_arguments() {
+        let page = build(&[b"rg", b"a\xff\"b", b""]);
+        assert_eq!(
+            format!("{:?}", ArgumentPage::parse(&page)),
+            r#"ArgumentPage ["rg", "a\xff\"b", ""]"#
+        );
+        assert_eq!(format!("{:?}", ArgumentPage::EMPTY), "ArgumentPage []");
+    }
+
+    /// **A page iterates with `for`, by value and by reference**, giving what `iter` gives.
+    #[test]
+    fn a_page_iterates_by_value_and_by_reference() {
+        let page = build(&[b"a", b"bb", b"ccc"]);
+        let parsed = ArgumentPage::parse(&page);
+        let mut by_reference = Vec::new();
+        for argument in &parsed {
+            by_reference.push(argument);
+        }
+        let mut by_value = Vec::new();
+        for argument in parsed {
+            by_value.push(argument);
+        }
+        let want: Vec<&[u8]> = parsed.iter().collect();
+        assert_eq!(by_reference, want);
+        assert_eq!(by_value, want);
+    }
+
+    /// **`first` and `get` reach one argument**, and answer `None` past the last one or on a page
+    /// of no arguments.
+    #[test]
+    fn first_and_get_reach_one_argument() {
+        let page = build(&[b"rg", b"pattern", b"src"]);
+        let parsed = ArgumentPage::parse(&page);
+        assert_eq!(parsed.first(), Some(&b"rg"[..]));
+        assert_eq!(parsed.get(0), Some(&b"rg"[..]));
+        assert_eq!(parsed.get(1), Some(&b"pattern"[..]));
+        assert_eq!(parsed.get(2), Some(&b"src"[..]));
+        assert_eq!(parsed.get(3), None);
+        assert_eq!(ArgumentPage::EMPTY.first(), None);
+        assert_eq!(ArgumentPage::EMPTY.get(0), None);
+    }
+
+    /// **A page of no arguments is a valid page**, not a refused one: it carries the magic and
+    /// parses to an empty argv with no `argv[0]`.
+    #[test]
+    fn a_page_of_no_arguments_is_valid() {
+        let page = build(&[]);
+        assert_eq!(page[..8], MAGIC);
+        let parsed = ArgumentPage::parse(&page);
+        assert!(parsed.is_empty());
+        assert_eq!(parsed.first(), None);
     }
 }
