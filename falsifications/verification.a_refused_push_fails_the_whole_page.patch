@@ -1,0 +1,19 @@
+Falsifies `program_argument_contract::verification::a_refused_push_fails_the_whole_page`.
+
+The defect: `push` refuses an argument that does not fit but does not mark the builder, so a
+later argument is written and `finish` writes a header over a line with a hole in it.
+
+Expected to fail: the harness's `assert_eq!(builder.push(&third), Err(refusal))`.
+
+diff --git a/src/lib.rs b/src/lib.rs
+index 87bf429..070b97a 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -319,7 +319,6 @@ impl<'p> PageBuilder<'p> {
+                 record_bytes: need,
+                 remaining_bytes: self.remaining_bytes(),
+             };
+-            self.refused = Some(too_long);
+             return Err(too_long);
+         }
+         // `need` fits the page, which the assertion above keeps inside a `u32`.

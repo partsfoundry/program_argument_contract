@@ -23,6 +23,21 @@ sentence beside it.
   to one argument.
 - The package carries only the crate, its falsification patches, the README, the changelog and
   the licenses, and the manifest names its documentation.
+- `VERSION` is the pair 2.0 (`2 << 16`): the breaking part in the high half, the additions part
+  held at zero. Before, it read as the bare number 2. The page still carries the breaking part as
+  the digit that ends `MAGIC`.
+- A refused `push` marks the builder: a later `push` and `finish` answer the same refusal, and
+  `finish` writes no header. `finish` returns `Result<usize, BuildPageError>`. Before, the builder
+  kept going, so a line of `rm`, a refused argument and `--force` read as `rm --force`.
+- `PageBuilder::new` takes `&mut [u8; PAGE_BYTES]` and cannot fail, so `WrongPageLength` is gone.
+- Added `write_page`, which writes a line whole or refuses it whole in one call, and `line_fits`
+  (both names provisional).
+- `ArgumentPage::parse` takes `&[u8; PAGE_BYTES]` and returns `Result<ArgumentPage, ParseError>`
+  (a provisional name), which names the failed check: a foreign magic, another version's digit, a
+  total past the page, a record that overruns, or a count that disagrees. Before, a page that did
+  not parse read as no arguments.
+- `ArgumentPage::from_virtual_address(u64)` is now `ArgumentPage::from_pointer(*const [u8;
+  PAGE_BYTES])` (a provisional name), checked as `parse` checks.
 
 ## BUGS
 
