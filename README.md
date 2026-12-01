@@ -31,9 +31,10 @@ what its arguments say, so nothing checks the page's bytes for meaning.
 - `PageBuilder::new` takes a `&mut [u8; PAGE_BYTES]`, so a buffer of another length does not
   compile.
 - The reader refuses a page that does not parse with a `ParseError` that names the failed
-  check: a foreign magic or a zeroed frame, a page of another version, a total past the page, a
-  record that overruns the total, or a count that disagrees with the records. The reader never returns a partial argv,
-  because a program that sees half its arguments would act on a line nobody typed.
+  check. The checks catch a foreign magic or a zeroed frame, a page of another version, a total
+  past the page, a record that overruns the total, and a count that disagrees with the records.
+  The reader never returns a partial argv, because a program that sees half its arguments would
+  act on a line nobody typed.
 - `ArgumentPage::parse` takes a `&[u8; PAGE_BYTES]` and is the safe reader.
   `ArgumentPage::from_pointer` is `unsafe` and reads the page a `*const [u8; PAGE_BYTES]` points at.
 - The identity is `VERSION` 2.0 (`2 << 16`) and `INTERFACE_ID` 18, with the layout above. The page
@@ -94,9 +95,10 @@ cargo build --lib --target x86_64-unknown-none   # also aarch64-unknown-none-sof
 - A secret on a command line is plain bytes on this page.
 - This crate is one file, `src/lib.rs`, because a standard library port copies it by
   name. A test checks that `src/` holds no other file.
-- `PageBuilder::new` takes the whole 4,096-byte page, so a proof over the builder needs all of it. With symbolic argument lengths the solver ran past 11 GiB and failed, so the
-  round-trip proof fixes the lengths at three and two bytes and leaves the bytes symbolic. The
-  tests cover other lengths, the empty argument included.
+- `PageBuilder::new` takes the whole 4,096-byte page, so a proof over the builder needs all of
+  it. With symbolic argument lengths the solver ran past 11 GiB and failed, so the round-trip
+  proof fixes the lengths at three and two bytes and leaves the bytes symbolic. The tests cover
+  other lengths, the empty argument included.
 
 ## Minimum Rust version
 
