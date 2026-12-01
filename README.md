@@ -22,16 +22,22 @@ what its arguments say, so nothing checks the page's bytes for meaning.
   as the program's name. A page may still hold no arguments: `finish` with no `push` writes a valid
   page of zero arguments, so a reader must expect an empty argv, with no `argv[0]`.
 - The records have room for `MAXIMUM_RECORDS_BYTES` (4,080) bytes, each argument's `record_bytes`
-  (its four-byte prefix and its bytes) included. When an argument does not fit what is left,
-  `PageBuilder::push` refuses it whole with `BuildPageError::TooLong`, which names the bytes its
-  record needs and the bytes left, and truncates nothing.
-- A page that does not parse reads as no arguments: a wrong magic, a zeroed frame, a count that
-  disagrees with the records, or a length that overruns the page. The reader never returns a partial
-  argv, because a program that sees half its arguments would act on a line nobody typed.
-- `PageBuilder::new` takes a slice and refuses, with `WrongPageLength`, any whose length is not `PAGE_BYTES`.
-- `ArgumentPage::from_virtual_address` is `unsafe` and names a mapped page; `ArgumentPage::parse`
-  takes any slice, and is the safe reader.
-- The identity is `VERSION` 2 and `INTERFACE_ID` 18, with the layout above.
+  (its four-byte prefix and its bytes) included. When an argument does not fit the space left,
+  `PageBuilder::push` refuses it with `BuildPageError::TooLong`, which names the bytes its record
+  needs and the bytes left, and truncates nothing. The refusal marks the builder: every later
+  `push` and `finish` answer it, and `finish` writes no header, so the builder refuses the
+  whole line. `write_page` writes a line in one call on the same terms, and `line_fits` says
+  whether a line fits before there is a page.
+- `PageBuilder::new` takes a `&mut [u8; PAGE_BYTES]`, so a buffer of another length does not
+  compile.
+- The reader refuses a page that does not parse with a `ParseError` that names the failed
+  check: a foreign magic or a zeroed frame, a page of another version, a total past the page, a
+  record that overruns the total, or a count that disagrees with the records. The reader never returns a partial argv,
+  because a program that sees half its arguments would act on a line nobody typed.
+- `ArgumentPage::parse` takes a `&[u8; PAGE_BYTES]` and is the safe reader.
+  `ArgumentPage::from_pointer` is `unsafe` and reads the page a `*const [u8; PAGE_BYTES]` points at.
+- The identity is `VERSION` 2.0 (`2 << 16`) and `INTERFACE_ID` 18, with the layout above. The page
+  carries the version's breaking part as the digit that ends `MAGIC`.
 
 ## EXAMPLES
 
@@ -40,13 +46,13 @@ use program_argument_contract::{ArgumentPage, PAGE_BYTES, PageBuilder};
 
 fn main() -> Result<(), Box<dyn core::error::Error>> {
     let mut page = [0u8; PAGE_BYTES];
-    let mut builder = PageBuilder::new(&mut page)?;
+    let mut builder = PageBuilder::new(&mut page);
     for argument in [&b"rg"[..], b"ab\xffcd", b"src"] {
         builder.push(argument)?;
     }
-    assert_eq!(builder.finish(), 3);
+    assert_eq!(builder.finish()?, 3);
 
-    let arguments: Vec<&[u8]> = ArgumentPage::parse(&page).iter().collect();
+    let arguments: Vec<&[u8]> = ArgumentPage::parse(&page)?.iter().collect();
     assert_eq!(arguments, [&b"rg"[..], b"ab\xffcd", b"src"]);
     Ok(())
 }
@@ -57,17 +63,19 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
 ## What is proven
 
 Kani harnesses cover the parser and the builder, and each has a falsification patch in
-`falsifications/` that turns it red. Two run over a symbolic 48-byte page that carries the magic.
-`parse_never_panics_and_iterates_len_items` proves that `parse` never panics and that the iterator
-yields exactly `len()` arguments, with `is_empty` agreeing.
+`falsifications/` that turns it red. Two run the parser's checks over a symbolic 48-byte page that
+carries the magic. `parse_never_panics_and_iterates_len_items` proves that the parser never panics
+and that the iterator yields exactly `len()` arguments, with `is_empty` agreeing.
 `a_parsed_page_holds_exactly_what_its_header_states` proves that a page which parses holds exactly
 `count` arguments whose four-byte prefixes and bytes add up to `total`.
 `the_builder_and_the_parser_round_trip_two_arguments` proves that two arguments of three and two
 symbolic bytes, written over a 4,096-byte page of stale bytes, read back exactly as `PageBuilder`
 wrote them. `finish_zeros_every_byte_past_the_last_record` proves that after `finish` every byte
 from the end of the last record to the end of such a page is zero, so a page reused for a shorter
-line holds nothing of the longer one. Each harness verifies in under a minute. No proof covers the
-caller's promise that the address names a mapped page, because Kani cannot see a mapping.
+line holds nothing of the longer one. `a_refused_push_fails_the_whole_page` proves that after one
+refused argument, a later `push` and `finish` answer the same refusal and the page carries no
+magic. Each harness verifies in under a minute. No proof covers the
+caller's promise that the pointer names a mapped page, because Kani cannot see a mapping.
 
 ## Building and testing
 
@@ -83,14 +91,10 @@ cargo build --lib --target x86_64-unknown-none   # also aarch64-unknown-none-sof
   both describe a prefix of the records parse as exactly that prefix, since the layout has no
   checksum. No single-field damage yields a partial argv. The page has one writer and maps
   read-only, so this is a property of the format under corruption and not an attack surface.
-- `from_virtual_address` reads through a `usize` pointer, so on a target narrower than 64 bits an
-  address above 4 GiB would read a different page. Its `# Safety` section makes a fitting address
-  the caller's promise. No target built here is that narrow.
 - A secret on a command line is plain bytes on this page.
 - This crate is one file, `src/lib.rs`, because a standard library port copies it by
   name. A test checks that `src/` holds no other file.
-- `PageBuilder::new` takes a slice of exactly 4,096 bytes, so a proof over the builder needs the
-  whole page. With symbolic argument lengths the solver ran past 11 GiB and failed, so the
+- `PageBuilder::new` takes the whole 4,096-byte page, so a proof over the builder needs all of it. With symbolic argument lengths the solver ran past 11 GiB and failed, so the
   round-trip proof fixes the lengths at three and two bytes and leaves the bytes symbolic. The
   tests cover other lengths, the empty argument included.
 

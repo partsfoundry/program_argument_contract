@@ -7,9 +7,10 @@ Expected to fail: the harness's `assert_eq!(parsed.is_empty(), parsed.iter().nex
 exactly one argument.
 
 diff --git a/src/lib.rs b/src/lib.rs
+index 87bf429..68df4c3 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -470,7 +470,7 @@ impl<'a> ArgumentPage<'a> {
+@@ -613,7 +613,7 @@ impl<'a> ArgumentPage<'a> {
      /// Whether there are none.
      #[must_use]
      pub const fn is_empty(&self) -> bool {

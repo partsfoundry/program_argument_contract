@@ -7,10 +7,11 @@ Expected to fail: the harness's `assert_eq!(read.next(), Some(&first[..]))`, on 
 argument that is not all zeros.
 
 diff --git a/src/lib.rs b/src/lib.rs
+index 87bf429..951c89a 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -270,7 +270,7 @@ impl<'p> PageBuilder<'p> {
-         let length = u32::try_from(argument.len()).map_err(|_| too_long)?;
+@@ -327,7 +327,7 @@ impl<'p> PageBuilder<'p> {
+         let length = argument.len() as u32;
          let at = HEADER_BYTES + self.used;
          self.page[at..at + LENGTH_PREFIX_BYTES].copy_from_slice(&length.to_le_bytes());
 -        self.page[at + LENGTH_PREFIX_BYTES..at + need].copy_from_slice(argument);

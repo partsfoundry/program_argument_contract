@@ -7,9 +7,10 @@ Expected to fail: the harness's `assert_eq!(page[at], 0)`, on the stale `0xa5` b
 one record.
 
 diff --git a/src/lib.rs b/src/lib.rs
+index 87bf429..4f0edf7 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -210,8 +210,6 @@
+@@ -370,8 +370,6 @@ impl<'p> PageBuilder<'p> {
          // `used` never passes `MAXIMUM_RECORDS_BYTES`, which the assertion above keeps inside a `u32`.
          #[allow(clippy::cast_possible_truncation)]
          let total = self.used as u32;
