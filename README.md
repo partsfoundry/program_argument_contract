@@ -19,49 +19,55 @@ what its arguments say, so nothing checks the page's bytes for meaning.
   of record bytes. Each record is a little-endian `u32` length and then that many bytes. Any byte
   may appear in an argument, which is why the layout is length-prefixed and not delimited.
 - The first argument is `argv[0]`, because programs such as `ripgrep` skip it and `clap` treats it
-  as the program's name.
+  as the program's name. A page may still hold no arguments: `finish` with no `push` writes a valid
+  page of zero arguments, so a reader must expect an empty argv, with no `argv[0]`.
 - The records have room for `MAXIMUM_RECORDS_BYTES` (4,080) bytes, each argument's `record_bytes`
-  (its four-byte prefix and its bytes) included. When a line does not fit, `PageBuilder` refuses all
-  of it with `PushRefused::TooLong` and truncates nothing.
+  (its four-byte prefix and its bytes) included. When an argument does not fit what is left,
+  `PageBuilder::push` refuses it whole with `BuildPageError::TooLong`, which names the bytes its
+  record needs and the bytes left, and truncates nothing.
 - A page that does not parse reads as no arguments: a wrong magic, a zeroed frame, a count that
   disagrees with the records, or a length that overruns the page. The reader never returns a partial
   argv, because a program that sees half its arguments would act on a line nobody typed.
 - `PageBuilder::new` takes a slice and refuses, with `WrongPageLength`, any whose length is not `PAGE_BYTES`.
 - `ArgumentPage::from_virtual_address` is `unsafe` and names a mapped page; `ArgumentPage::parse`
   takes any slice, and is the safe reader.
-- The identity is `VERSION` 1 and `INTERFACE_ID` 18, with the layout above.
+- The identity is `VERSION` 2 and `INTERFACE_ID` 18, with the layout above.
 
 ## EXAMPLES
 
 ```rust
 use program_argument_contract::{ArgumentPage, PAGE_BYTES, PageBuilder};
 
-let mut page = [0u8; PAGE_BYTES];
-let mut builder = PageBuilder::new(&mut page).unwrap();
-for argument in [&b"rg"[..], b"ab\xffcd", b"src"] {
-    builder.push(argument).unwrap();
-}
-assert_eq!(builder.finish(), 3);
+fn main() -> Result<(), Box<dyn core::error::Error>> {
+    let mut page = [0u8; PAGE_BYTES];
+    let mut builder = PageBuilder::new(&mut page)?;
+    for argument in [&b"rg"[..], b"ab\xffcd", b"src"] {
+        builder.push(argument)?;
+    }
+    assert_eq!(builder.finish(), 3);
 
-let arguments: Vec<&[u8]> = ArgumentPage::parse(&page).iter().collect();
-assert_eq!(arguments, [&b"rg"[..], b"ab\xffcd", b"src"]);
+    let arguments: Vec<&[u8]> = ArgumentPage::parse(&page).iter().collect();
+    assert_eq!(arguments, [&b"rg"[..], b"ab\xffcd", b"src"]);
+    Ok(())
+}
 ```
+
+`cargo test` runs this example as a doctest.
 
 ## What is proven
 
-Two Kani harnesses cover the parser, over a symbolic 48-byte page that carries the magic.
+Kani harnesses cover the parser and the builder, and each has a falsification patch in
+`falsifications/` that turns it red. Two run over a symbolic 48-byte page that carries the magic.
 `parse_never_panics_and_iterates_len_items` proves that `parse` never panics and that the iterator
 yields exactly `len()` arguments, with `is_empty` agreeing.
 `a_parsed_page_holds_exactly_what_its_header_states` proves that a page which parses holds exactly
-`count` arguments whose four-byte prefixes and bytes add up to `total`. Each has a falsification
-patch in `falsifications/` that turns it red.
+`count` arguments whose four-byte prefixes and bytes add up to `total`.
 `the_builder_and_the_parser_round_trip_two_arguments` proves that two arguments of three and two
 symbolic bytes, written over a 4,096-byte page of stale bytes, read back exactly as `PageBuilder`
 wrote them. `finish_zeros_every_byte_past_the_last_record` proves that after `finish` every byte
 from the end of the last record to the end of such a page is zero, so a page reused for a shorter
-line holds nothing of the longer one. Each of these two has its falsification patch in
-`falsifications/` too. Each harness verifies in under a minute. No proof covers the caller's
-promise that the address names a mapped page, because Kani cannot see a mapping.
+line holds nothing of the longer one. Each harness verifies in under a minute. No proof covers the
+caller's promise that the address names a mapped page, because Kani cannot see a mapping.
 
 ## Building and testing
 

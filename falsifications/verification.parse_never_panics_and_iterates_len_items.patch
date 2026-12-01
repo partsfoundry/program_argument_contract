@@ -9,7 +9,7 @@ exactly one argument.
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -293,7 +293,7 @@
+@@ -470,7 +470,7 @@ impl<'a> ArgumentPage<'a> {
      /// Whether there are none.
      #[must_use]
      pub const fn is_empty(&self) -> bool {
@@ -17,4 +17,4 @@ diff --git a/src/lib.rs b/src/lib.rs
 +        self.count <= 1
      }
  
-     /// The arguments, in order.
+     /// The arguments, in order. `for argument in page` and `for argument in &page` iterate the
