@@ -5,6 +5,9 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/partsfoundry/program_argument_contract#license)
 [![minimum Rust version](https://img.shields.io/badge/rust-1.88%2B-blue.svg)](https://github.com/partsfoundry/program_argument_contract/blob/main/Cargo.toml)
 
+> This crate moved to the module `moho_abi::program_argument` in [nifeos/moho_abi](https://github.com/nifeos/moho_abi).
+> This repository is archived, and no change lands here.
+
 One read-only 4 KiB page that carries a program's argv as length-prefixed bytes. Whoever spawns the
 program writes it with `PageBuilder`, and the program's runtime reads it with `ArgumentPage`. `no_std`,
 no dependencies, so the writer and the reader share one definition and cannot drift on the layout.
